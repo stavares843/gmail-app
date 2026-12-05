@@ -13,6 +13,8 @@ primary_region = "sjc"
 [env]
   PORT = "4000"
   NODE_ENV = "production"
+  # The only origin allowed to call the API with cookies
+  WEB_URL = "https://gmail-app-ai.vercel.app"
 
 [http_service]
   internal_port = 4000
