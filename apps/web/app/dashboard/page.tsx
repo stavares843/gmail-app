@@ -261,10 +261,10 @@ export default function Dashboard() {
 
       {/* Rail: account, actions, categories */}
       <aside className="hidden w-60 shrink-0 flex-col border-r border-zinc-200 bg-zinc-100/60 p-3 md:flex">
-        <div className="px-2 pb-3">
-          <div className="truncate text-sm font-semibold">{user.name || user.email}</div>
+        <div className="pb-3">
+          <div className="truncate px-1 text-sm font-semibold">{user.name || user.email}</div>
           <select
-            className="mt-2 w-full rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-600"
+            className="select-chevron mt-2 w-full appearance-none rounded-lg border border-zinc-200 bg-white py-2 pl-3 pr-9 text-xs text-zinc-600"
             value={accountId}
             onChange={(e) => setAccountId(e.target.value)}
             aria-label="Filter by account"
@@ -360,7 +360,7 @@ export default function Dashboard() {
             <span className="text-xs text-zinc-500">{emails.length} emails</span>
           </div>
           {category.description && <p className="truncate text-xs text-zinc-500">{category.description}</p>}
-          <div className="mt-2 flex items-center gap-2 text-xs">
+          <div className={clsx('mt-2 flex items-center gap-2 text-xs', ids.length === 0 && 'hidden')}>
             <label className="flex items-center gap-1.5 rounded-md border border-zinc-200 px-2 py-1 text-zinc-600">
               <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? {} : Object.fromEntries(ids.map((id) => [id, true])))} />
               Select all
