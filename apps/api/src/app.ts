@@ -11,6 +11,9 @@ import categoryRoutes from './routes/categories.js';
 import emailRoutes from './routes/emails.js';
 import taskRoutes from './routes/tasks.js';
 import ingestRoutes from './routes/ingest.js';
+import { assertTokenKeyConfigured, encryptToken } from './utils/token-crypto.js';
+
+assertTokenKeyConfigured();
 
 const app = express();
 
@@ -150,16 +153,16 @@ passport.use(new GoogleStrategy({
         userId: user!.id,
         provider: 'google',
         providerAccountId: profile.id,
-        accessToken,
-        refreshToken: refreshToken || '',
+        accessToken: encryptToken(accessToken),
+        refreshToken: encryptToken(refreshToken || ''),
         scope: (params as any)?.scope || '',
         tokenExpiresAt,
         emailAddress: newAccountEmail
       },
       update: {
         userId: user!.id,
-        accessToken,
-        refreshToken: refreshToken || '',
+        accessToken: encryptToken(accessToken),
+        refreshToken: encryptToken(refreshToken || ''),
         scope: (params as any)?.scope || '',
         tokenExpiresAt,
         emailAddress: newAccountEmail

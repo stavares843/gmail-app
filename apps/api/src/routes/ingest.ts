@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { google } from 'googleapis';
 import { prisma } from '@pkg/db';
+import { getGmailClient } from '../utils/gmail-auth.js';
 
 const router = Router();
 
@@ -19,18 +19,8 @@ router.post('/sync', async (req: any, res) => {
     let totalEmails = 0;
 
     for (const account of accounts) {
-      const oauth2Client = new google.auth.OAuth2(
-        process.env.GOOGLE_CLIENT_ID,
-        process.env.GOOGLE_CLIENT_SECRET,
-        process.env.GOOGLE_REDIRECT_URI
-      );
-
-      oauth2Client.setCredentials({
-        access_token: account.accessToken,
-        refresh_token: account.refreshToken,
-      });
-
-      const gmail = google.gmail({ version: 'v1', auth: oauth2Client });
+      // Shared helper: decrypts the stored tokens and saves refreshed ones
+      const gmail = await getGmailClient(account.id);
       
       // Get list of emails
       const response = await gmail.users.messages.list({
