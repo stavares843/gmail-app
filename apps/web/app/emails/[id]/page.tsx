@@ -1,22 +1,19 @@
 'use client';
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import Link from 'next/link';
+import { API } from '../../../lib/api';
 
 export default function EmailPage({ params }: any) {
   const [email, setEmail] = useState<any>(null);
-  const API =
-    process.env.NEXT_PUBLIC_API_URL ||
-    process.env.API_URL ||
-    (process.env.NODE_ENV === 'production'
-      ? 'https://gmail-app-w-sq-g.fly.dev'
-      : 'http://localhost:4000');
   useEffect(() => {
     axios.get(`${API}/emails/${params.id}`, { withCredentials: true }).then(r => setEmail(r.data.email));
   }, [params.id]);
 
-  if (!email) return <div className="p-4 bg-white rounded shadow">Loading...</div>;
+  if (!email) return <div className="grid min-h-screen place-items-center text-sm text-zinc-500">Loading…</div>;
   return (
-    <div className="p-4 bg-white rounded shadow space-y-3">
+    <div className="mx-auto max-w-3xl space-y-3 p-6">
+      <Link href="/dashboard" className="text-sm text-zinc-500 hover:text-zinc-900">← Back to inbox</Link>
       <div className="text-xl font-semibold">{email.subject || '(no subject)'}</div>
       <div className="text-sm text-gray-500">From: {email.fromAddress} | To: {email.toAddress}</div>
       <div className="text-sm text-gray-600">
