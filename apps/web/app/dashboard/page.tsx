@@ -1,5 +1,5 @@
 'use client';
-import { FormEvent, useCallback, useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import axios from 'axios';
 import clsx from 'clsx';
@@ -50,6 +50,11 @@ function shortDate(iso: string) {
   return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 
+/** Links in an email open in a new tab; scripts stay blocked by the iframe sandbox. */
+function withLinksInNewTab(html: string) {
+  return `<base target="_blank">${html}`;
+}
+
 function StatusPill({ status }: { status: Email['unsubscribeStatus'] }) {
   if (!status) return null;
   return (
@@ -98,15 +103,20 @@ export default function Dashboard() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [accountId]);
 
+  // Only the latest request may update the list, so a slow response for a category
+  // you already left can't overwrite the one you're looking at
+  const listRequest = useRef(0);
   const loadEmails = useCallback(async () => {
+    const id = ++listRequest.current;
     setListLoading(true);
     try {
       const path = category.id === UNCATEGORIZED.id ? '/emails/uncategorized' : `/emails/by-category/${category.id}`;
       const r = await http.get(path, { params: accountParam });
+      if (id !== listRequest.current) return;
       setEmails(r.data.emails);
       setSelected({});
     } finally {
-      setListLoading(false);
+      if (id === listRequest.current) setListLoading(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [category.id, accountId]);
@@ -211,7 +221,10 @@ export default function Dashboard() {
     run('unsubscribe', async () => {
       const r = await http.post('/tasks/unsubscribe', { emailIds });
       await loadEmails();
-      if (openId && emailIds.includes(openId)) setOpenId(openId); // refresh pane status on next render
+      if (openId && emailIds.includes(openId)) {
+        const d = await http.get(`/emails/${openId}`);
+        setDetail(d.data.email);
+      }
       const ok = (r.data.results || []).filter((x: any) => x.status === 'success').length;
       return `Unsubscribed from ${ok} of ${emailIds.length}.`;
     });
@@ -352,8 +365,37 @@ export default function Dashboard() {
         </div>
       </aside>
 
+      {/* Phones: the rail is hidden, so its controls live in a compact bar */}
+      <div className="fixed inset-x-0 bottom-0 z-10 flex items-center gap-2 border-t border-zinc-200 bg-white p-2 md:hidden">
+        <select
+          className="select-chevron min-w-0 flex-1 appearance-none rounded-lg border border-zinc-200 bg-white py-2 pl-3 pr-9 text-sm"
+          value={category.id}
+          onChange={(e) => {
+            setCategory(categories.find((c) => c.id === e.target.value) || UNCATEGORIZED);
+            setOpenId(null);
+          }}
+          aria-label="Category"
+        >
+          {categories.map((c) => (
+            <option key={c.id} value={c.id}>
+              {c.name}
+              {c.emailCount ? ` (${c.emailCount})` : ''}
+            </option>
+          ))}
+        </select>
+        <button onClick={sync} disabled={!!busy || !healthy} className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white disabled:opacity-50">
+          {busy === 'sync' ? 'Syncing…' : 'Sync'}
+        </button>
+        <button onClick={categorize} disabled={!!busy || !healthy} className="rounded-lg border border-zinc-300 px-3 py-2 text-sm font-medium disabled:opacity-50">
+          Sort
+        </button>
+        <a href={`${API}/auth/logout`} className="px-2 text-xs text-zinc-500">
+          Sign out
+        </a>
+      </div>
+
       {/* Email list */}
-      <section className="flex w-full flex-col border-r border-zinc-200 bg-white lg:w-[400px] lg:shrink-0">
+      <section className="flex w-full flex-col border-r border-zinc-200 bg-white pb-14 md:pb-0 lg:w-[400px] lg:shrink-0">
         <header className="border-b border-zinc-200 px-4 py-3">
           <div className="flex items-center justify-between">
             <h1 className="text-base font-semibold">{category.name}</h1>
@@ -456,7 +498,13 @@ export default function Dashboard() {
             </div>
             {detail.htmlBody ? (
               // Sender's HTML: sandboxed, no scripts, no access to this page or session
-              <iframe title="Email content" sandbox="" srcDoc={detail.htmlBody} referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 bg-white" />
+              <iframe
+                title="Email content"
+                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                srcDoc={withLinksInNewTab(detail.htmlBody)}
+                referrerPolicy="no-referrer"
+                className="min-h-0 w-full flex-1 bg-white"
+              />
             ) : (
               <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-6 py-4 font-sans text-sm text-zinc-700">{detail.rawBody}</pre>
             )}

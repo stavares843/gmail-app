@@ -47,8 +47,8 @@ export default function EmailPage({ params }: any) {
           // scripts and no access to this page, so it can't use the user's session.
           <iframe
             title="Email content"
-            sandbox=""
-            srcDoc={email.htmlBody}
+            sandbox="allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={`<base target="_blank">${email.htmlBody}`}
             referrerPolicy="no-referrer"
             className="w-full min-h-[60vh] border rounded bg-white"
           />
