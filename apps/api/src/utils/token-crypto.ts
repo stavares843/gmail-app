@@ -39,7 +39,9 @@ export function decryptToken(stored: string): string {
   const key = getKey();
   if (!key) throw new Error('TOKEN_ENCRYPTION_KEY is needed to read stored tokens');
   const [iv, tag, encrypted] = stored.slice(PREFIX.length).split('.').map((p) => Buffer.from(p, 'base64'));
-  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  if (iv?.length !== 12 || tag?.length !== 16) throw new Error('Malformed encrypted token');
+  // authTagLength stops a truncated tag from being accepted
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
 }

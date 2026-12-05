@@ -28,6 +28,12 @@ describe('token encryption', () => {
     expect(() => decryptToken(tampered)).toThrow();
   });
 
+  it('rejects a truncated auth tag', () => {
+    const [iv, tag, data] = encryptToken('token').slice('enc:v1:'.length).split('.');
+    const short = Buffer.from(tag, 'base64').subarray(0, 4).toString('base64');
+    expect(() => decryptToken(`enc:v1:${iv}.${short}.${data}`)).toThrow();
+  });
+
   it('keeps empty refresh tokens empty', () => {
     expect(encryptToken('')).toBe('');
   });
