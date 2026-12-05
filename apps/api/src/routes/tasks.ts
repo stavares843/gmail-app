@@ -5,6 +5,12 @@ import { getGmailClient } from '../utils/gmail-auth.js';
 
 const router = Router();
 
+// Every task acts on the signed-in user's own accounts and emails
+router.use((req, res, next) => {
+  if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
+  next();
+});
+
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!);
 
 export async function extractUnsubscribeLinks(raw: string, headers: Record<string, string | undefined>): Promise<string[]> {
@@ -306,8 +312,8 @@ router.post('/ingest', async (req: any, res) => {
   const daysReq = Math.max(1, Math.min(30, Number(req.body?.days) || 30));
   const maxReq = Math.max(1, Math.min(50, Number(req.body?.max) || 50));
   console.log(`POST /tasks/ingest - Starting ingestion... days=${daysReq}, max=${maxReq}`);
-  // Poll all accounts for new emails, categorize, summarize, store, archive
-  const accounts = await prisma.account.findMany();
+  // Poll the signed-in user's accounts for new emails, categorize, summarize, store, archive
+  const accounts = await prisma.account.findMany({ where: { userId: req.user.id } });
   console.log(`Found ${accounts.length} accounts to process`);
   const results: any[] = [];
   for (const account of accounts) {
@@ -439,7 +445,7 @@ router.post('/unsubscribe', async (req: any, res) => {
   const { emailIds } = req.body;
   if (!Array.isArray(emailIds)) return res.status(400).json({ error: 'emailIds must be an array' });
   
-  const emails = await prisma.email.findMany({ where: { id: { in: emailIds } } });
+  const emails = await prisma.email.findMany({ where: { id: { in: emailIds }, userId: req.user.id } });
   const results: any[] = [];
   
   for (const email of emails) {
@@ -566,7 +572,6 @@ router.post('/unsubscribe', async (req: any, res) => {
 
 // Re-categorize existing uncategorized emails for the current user without fetching Gmail
 router.post('/recategorize', async (req: any, res) => {
-  if (!req.user) return res.status(401).json({ error: 'Unauthorized' });
   const userId = req.user.id as string;
   const limit = Math.max(1, Math.min(500, Number(req.body?.limit) || 200));
   try {
