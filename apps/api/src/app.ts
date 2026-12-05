@@ -113,8 +113,6 @@ passport.use(new GoogleStrategy({
     'email',
     'https://www.googleapis.com/auth/gmail.readonly',
     'https://www.googleapis.com/auth/gmail.modify',
-    'https://www.googleapis.com/auth/gmail.modify',
-    'https://www.googleapis.com/auth/gmail.readonly',
     // Needed to send unsubscribe emails for mailto: List-Unsubscribe
     'https://www.googleapis.com/auth/gmail.send'
   ],

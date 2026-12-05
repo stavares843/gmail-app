@@ -17,8 +17,6 @@ router.get('/failure', (req, res) => {
 });
 
 router.get('/me', (req, res) => {
-  console.log('GET /auth/me - Session:', req.session?.id, 'User:', (req.user as any)?.email || 'none');
-  
   // Check if session exists
   if (!req.session || !req.session.id) {
     return res.status(401).json({ 

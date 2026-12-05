@@ -27,3 +27,6 @@ dist
 
 # Playwright
 playwright/.cache
+
+# TypeScript incremental build info
+*.tsbuildinfo
