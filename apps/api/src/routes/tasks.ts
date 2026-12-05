@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { prisma } from '@pkg/db';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getGmailClient } from '../utils/gmail-auth.js';
-import { isPlainEmailAddress, isPublicHttpUrl, isSafeMailHeaderValue } from '../utils/safe-url.js';
+import { fetchPinned, isPlainEmailAddress, isPublicHttpUrl, isSafeMailHeaderValue } from '../utils/safe-url.js';
 
 const router = Router();
 
@@ -515,13 +515,26 @@ router.post('/unsubscribe', async (req: any, res) => {
       if (!success && httpUrls.length > 0) {
         const { chromium } = await import('playwright');
         const browser = await chromium.launch({ headless: true });
-        const context = await browser.newContext();
-        // Block every request, including redirects and page resources, that would
-        // reach localhost, the metadata service or another private address
+        const context = await browser.newContext({ serviceWorkers: 'block' });
+        // Every request, including redirects and page resources, is made by the server
+        // through fetchPinned, which only connects to public addresses it has just checked.
+        // The browser never resolves or connects to anything itself.
         await context.route('**/*', async (route) => {
-          if (await isPublicHttpUrl(route.request().url())) return route.continue();
-          return route.abort('blockedbyclient');
+          const request = route.request();
+          if (!/^https?:/i.test(request.url())) return route.abort('blockedbyclient');
+          try {
+            const res = await fetchPinned(request.url(), {
+              method: request.method(),
+              headers: await request.allHeaders(),
+              body: request.postDataBuffer(),
+            });
+            return route.fulfill({ status: res.status, headers: res.headers, body: res.body });
+          } catch {
+            return route.abort('blockedbyclient');
+          }
         });
+        // No WebSockets: they bypass request routing
+        await context.routeWebSocket(/.*/, (ws) => ws.close());
         const page = await context.newPage();
 
         for (const url of httpUrls) {
