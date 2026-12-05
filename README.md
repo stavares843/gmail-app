@@ -1,199 +1,70 @@
 # Gmail AI Sorting App
 
-Automatically sort, summarize, and archive Gmail messages using AI, with one-click unsubscribe automation.
+Connect one or more Gmail accounts and let AI sort the inbox: Google Gemini puts each new email in one of your categories and writes a one-line summary, the email is archived in Gmail, and you can unsubscribe from senders in bulk.
 
 ## Features
 
--  **Multi-account Gmail OAuth**: Connect multiple Gmail accounts
--  **AI-powered categorization**: Google Gemini (gemini-flash-latest) automatically categorizes and summarizes incoming emails
--  **Custom categories**: Create your own categories with descriptions for precise sorting
--  **Auto-archive**: Ingested emails are automatically archived in Gmail
--  **Unsubscribe automation**: Playwright-powered worker automatically clicks unsubscribe links
--  **Token refresh**: Automatic OAuth token refresh keeps Gmail access active
--  **History-ready cursors**: Stores Gmail History API cursors to enable incremental sync (future-ready)
--  **Bulk actions**: Select multiple emails to delete or unsubscribe in batch
--  **Account-aware filtering**: Filter the dashboard by connected inbox; category counts respect the selected account
--  **Status badges**: Unsubscribe status (pending/success/failed) shown inline next to each email
-  
-Due to API/model usage, each ingest run fetches up to 50 recent emails from the last 30 days by default.
+- Several Gmail accounts per user (Google OAuth)
+- Your own categories, each with a description Gemini uses to sort
+- Summaries, auto-archive, bulk delete
+- Bulk unsubscribe: sends the `mailto:` request from your Gmail, or opens the page with a headless browser and clicks the button
+- Filter by account; unsubscribe status shown on each email
 
-## Architecture
+Each sync reads up to 50 emails from the last 30 days.
 
-**Monorepo structure:**
-- `apps/web`: Next.js 14 (App Router) + Tailwind CSS frontend
-- `apps/api`: Express + TypeScript + Prisma backend with Gmail API and Google Gemini integration
-- `packages/db`: Shared Prisma schema and client
-- `packages/config`: Shared TypeScript config
+## Stack
 
-**Tech stack:**
-- **Frontend**: Next.js 14, React, Tailwind CSS, Axios
-- **Backend**: Node.js, Express, Passport (Google OAuth 2.0), Prisma ORM
-- **Database**: PostgreSQL
-- **AI**: Google Gemini (gemini-flash-latest) for categorization and summarization
-- **Automation**: Playwright (Chromium) for unsubscribe link processing
-- **APIs**: Gmail API (read, modify, history)
+Next.js 14 and Tailwind (`apps/web`), Express, Passport and Playwright (`apps/api`), Prisma and Postgres (`packages/db`), Gemini (`gemini-flash-latest`). pnpm workspaces with Turbo.
 
-## Prerequisites
+## Security
 
-- Node.js 18+ and pnpm 9+
-- Docker (for local Postgres) or a cloud Postgres instance
-- [Google Cloud Console project](https://console.cloud.google.com/) with Gmail API enabled
-- [Google AI Studio / Gemini API key](https://aistudio.google.com/app/apikey)
-- Vercel account (for web deployment)
-- Render account (for API + DB deployment)
+- Gmail OAuth tokens are encrypted in the database (AES-256-GCM, `TOKEN_ENCRYPTION_KEY`).
+- The API only accepts cookie requests from `WEB_URL`, and every route is limited to the signed-in user's data.
+- Unsubscribe links come from senders, so the browser can't reach private or internal addresses, and `mailto:` links can't add mail headers.
 
-## Local Development Setup
+## Run locally
 
-### 1. Clone and install dependencies
+You need Node 18+, pnpm 9, Docker, a Google Cloud project with the Gmail API enabled, and a [Gemini API key](https://aistudio.google.com/app/apikey).
 
 ```bash
-git clone <your-repo-url>
-cd gmail-app
 pnpm install
+docker run -d --name gmail-ai-pg -e POSTGRES_PASSWORD=postgres -e POSTGRES_DB=gmail_ai -p 5432:5432 postgres:15
+
+cp .env.example .env                        # DATABASE_URL for Prisma
+cp apps/api/.env.example apps/api/.env      # fill in Google, Gemini and the two secrets
+cp apps/web/.env.example apps/web/.env
+
+pnpm db:generate && pnpm db:push
+pnpm --filter @app/api playwright:install
+
+pnpm --filter @app/api dev                  # http://localhost:4000
+pnpm --filter @app/web dev                  # http://localhost:3000
 ```
 
-### 2. Start local Postgres (Docker)
+Google OAuth client: type Web application, redirect URI `http://localhost:4000/auth/google/callback`. On the consent screen, add yourself as a test user; the app asks for the Gmail read, modify and send scopes.
+
+## Tests
 
 ```bash
-docker run --name gmail-ai-pg \
-  -e POSTGRES_PASSWORD=postgres \
-  -e POSTGRES_USER=postgres \
-  -e POSTGRES_DB=gmail_ai \
-  -p 5432:5432 \
-  -d postgres:15
+pnpm test
 ```
 
-Verify container is running:
-```bash
-docker ps --filter name=gmail-ai-pg
-```
+## Deploy
 
-### 3. Configure environment variables
-
-Create `.env` files from examples:
-
-**Root `.env`:**
-```bash
-cp .env.example .env
-```
-
-Edit `.env`:
-```bash
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/gmail_ai?schema=public
-WEB_URL=http://localhost:3000
-API_URL=http://localhost:4000
-GEMINI_API_KEY=your-gemini-api-key
-```
-
-**`apps/api/.env`:**
-```bash
-cd apps/api
-cp .env.example .env
-```
-
-Edit `apps/api/.env`:
-```bash
-PORT=4000
-WEB_URL=http://localhost:3000
-SESSION_SECRET=dev-secret-change-for-production
-GOOGLE_CLIENT_ID=your-google-client-id
-GOOGLE_CLIENT_SECRET=your-google-client-secret
-GOOGLE_REDIRECT_URI=http://localhost:4000/auth/google/callback
-GEMINI_API_KEY=your-gemini-api-key
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/gmail_ai?schema=public
-```
-
-**`apps/web/.env`:**
-```bash
-cd apps/web
-cp .env.example .env
-```
-
-Edit `apps/web/.env`:
-```bash
-NEXT_PUBLIC_API_URL=http://localhost:4000
-```
-
-**`packages/db/.env`:**
-```bash
-cd packages/db
-echo "DATABASE_URL=postgresql://postgres:postgres@localhost:5432/gmail_ai?schema=public" > .env
-```
-
-### 4. Set up Google OAuth credentials
-
-1. Go to [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
-2. Create a new project or select existing
-3. Enable **Gmail API** in "APIs & Services" > "Library"
-4. Create OAuth 2.0 Client ID:
-   - Application type: **Web application**
-   - Authorized redirect URIs: `http://localhost:4000/auth/google/callback`
-   - Copy **Client ID** and **Client Secret** to `apps/api/.env`
-5. Configure OAuth consent screen:
-   - Add your Gmail account as a **Test User**
-   - Scopes: `openid`, `profile`, `email`, `https://www.googleapis.com/auth/gmail.modify`, `https://www.googleapis.com/auth/gmail.readonly`
-
-### 5. Generate Prisma client and push schema
+The API runs on Fly.io (`fly.toml`, Dockerfile in `apps/api`) and the web app on Vercel. On Fly, set the secrets before deploying:
 
 ```bash
-pnpm db:generate
-pnpm db:push
+fly secrets set SESSION_SECRET="$(openssl rand -base64 32)" TOKEN_ENCRYPTION_KEY="$(openssl rand -base64 32)" \
+  DATABASE_URL=... GOOGLE_CLIENT_ID=... GOOGLE_CLIENT_SECRET=... GOOGLE_REDIRECT_URI=... GEMINI_API_KEY=...
 ```
 
-Verify tables were created:
-```bash
-docker exec -it gmail-ai-pg psql -U postgres -d gmail_ai -c "\dt"
-```
+`WEB_URL` in `fly.toml` must be the Vercel URL. On Vercel, set `NEXT_PUBLIC_API_URL` to the Fly URL.
 
-You should see: `User`, `Account`, `Category`, `Email`, `IngestCursor`
+## Notes
 
-### 6. Build packages
-
-```bash
-pnpm --filter @pkg/db build
-pnpm --filter @app/api build
-```
-
-### 7. Install Playwright browsers
-
-```bash
-cd apps/api
-pnpm playwright:install
-```
-
-### 8. Start dev servers
-
-**Terminal 1 (API):**
-```bash
-pnpm --filter @app/api dev
-```
-
-API runs on `http://localhost:4000`
-
-**Terminal 2 (Web):**
-```bash
-pnpm --filter @app/web dev
-```
-
-Web runs on `http://localhost:3000`
-
-Quick API health check (optional):
-
-```bash
-curl -s http://localhost:4000/health
-```
-
-Expected response:
-
-```json
-{"ok":true}
-```
+- Google only lets test users sign in until the app passes OAuth verification.
+- Unsubscribing through a web page depends on how each page is built, so some fail.
 
 ## License
 
 MIT
-
-## Notes
-
-- Gmail scopes require OAuth consent approval, test users must be added in Google Cloud Console
-- Unsubscribe automation success rate depends on website structure and heuristics
