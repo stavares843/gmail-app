@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { prisma } from '@pkg/db';
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { getGmailClient } from '../utils/gmail-auth.js';
+import { isPlainEmailAddress, isPublicHttpUrl, isSafeMailHeaderValue } from '../utils/safe-url.js';
 
 const router = Router();
 
@@ -489,6 +490,9 @@ router.post('/unsubscribe', async (req: any, res) => {
             const to = parsed.to;
             const subject = parsed.subject || 'unsubscribe';
             const body = parsed.body || '';
+            // The link comes from the email: only send to one plain address, and never
+            // let line breaks add headers such as Bcc to the message we send
+            if (!isPlainEmailAddress(to) || !isSafeMailHeaderValue(subject)) continue;
             const message = [
               `To: ${to}`,
               `Subject: ${subject}`,
@@ -512,10 +516,17 @@ router.post('/unsubscribe', async (req: any, res) => {
         const { chromium } = await import('playwright');
         const browser = await chromium.launch({ headless: true });
         const context = await browser.newContext();
+        // Block every request, including redirects and page resources, that would
+        // reach localhost, the metadata service or another private address
+        await context.route('**/*', async (route) => {
+          if (await isPublicHttpUrl(route.request().url())) return route.continue();
+          return route.abort('blockedbyclient');
+        });
         const page = await context.newPage();
 
         for (const url of httpUrls) {
           try {
+            if (!(await isPublicHttpUrl(url))) continue;
             await page.goto(url, { waitUntil: 'networkidle', timeout: 15000 });
 
             // Heuristics: look for unsubscribe/opt-out buttons/links
