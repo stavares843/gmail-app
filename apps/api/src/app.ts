@@ -17,30 +17,26 @@ const app = express();
 // When running behind Fly's proxy, trust it so secure cookies work
 app.set('trust proxy', 1);
 
-// Allow Vercel frontend and local development
-const allowedOrigins = [
-  process.env.WEB_URL || 'http://localhost:3000',
-  'http://localhost:3000',
-  'http://localhost:3001',
-  'https://gmail-app-ai.vercel.app'
-];
+// Only the app's own frontend may call the API with cookies. No wildcards: any
+// *.vercel.app site could otherwise read signed-in users' email.
+const allowedOrigins = new Set(
+  [
+    process.env.WEB_URL,
+    ...(process.env.EXTRA_ALLOWED_ORIGINS || '').split(','),
+    ...(process.env.NODE_ENV === 'production' ? [] : ['http://localhost:3000', 'http://localhost:3001']),
+  ]
+    .map((o) => o?.trim().replace(/\/$/, ''))
+    .filter((o): o is string => !!o)
+);
 app.use(cors({
   origin: (origin, callback) => {
-    console.log('Request origin:', origin);
-    if (!origin || 
-        allowedOrigins.includes(origin) || 
-        origin.endsWith('.vercel.app') || 
-        origin.endsWith('.fly.dev')) {
-      callback(null, true);
-    } else {
-      console.error('CORS blocked origin:', origin);
-      callback(new Error('Not allowed by CORS'));
-    }
+    // Requests without an Origin header (curl, server-to-server, same-origin) carry no browser cookies risk
+    if (!origin || allowedOrigins.has(origin)) return callback(null, true);
+    callback(new Error('Not allowed by CORS'));
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'Cookie', 'Set-Cookie'],
-  exposedHeaders: ['Set-Cookie'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
   maxAge: 86400 // Cache CORS preflight for 24 hours
 }));
 app.use(express.json({ limit: '5mb' }));
