@@ -46,7 +46,15 @@ export default function EmailPage({ params }: any) {
       )}
       <div className="prose max-w-none">
         {email.htmlBody ? (
-          <div dangerouslySetInnerHTML={{ __html: email.htmlBody }} />
+          // Email HTML comes from the sender. Render it in a sandboxed frame with no
+          // scripts and no access to this page, so it can't use the user's session.
+          <iframe
+            title="Email content"
+            sandbox=""
+            srcDoc={email.htmlBody}
+            referrerPolicy="no-referrer"
+            className="w-full min-h-[60vh] border rounded bg-white"
+          />
         ) : (
           <pre className="whitespace-pre-wrap">{email.rawBody}</pre>
         )}
