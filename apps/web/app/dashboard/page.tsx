@@ -1,391 +1,486 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { FormEvent, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import axios from 'axios';
 import clsx from 'clsx';
+import { API } from '../../lib/api';
 
 type Category = { id: string; name: string; description: string; emailCount?: number };
 type Account = { id: string; emailAddress: string; provider: string };
+type User = { id: string; email: string; name?: string | null };
 
 type Email = {
   id: string;
   subject?: string | null;
+  fromAddress?: string | null;
   aiSummary?: string | null;
   receivedAt: string;
   unsubscribeUrls: string[];
   unsubscribeStatus?: 'pending' | 'success' | 'failed' | null;
   unsubscribedAt?: string | null;
+};
+
+type EmailDetail = Email & {
+  toAddress?: string | null;
+  htmlBody?: string | null;
+  rawBody?: string | null;
+  archived?: boolean;
+};
+
+const UNCATEGORIZED: Category = { id: 'uncategorized', name: 'Uncategorized', description: 'Emails AI could not place' };
+// Thin wrappers so every call sends the session cookie
+const http = {
+  get: (path: string, opts: { params?: Record<string, string> } = {}) => axios.get(`${API}${path}`, { withCredentials: true, ...opts }),
+  post: (path: string, body: unknown) => axios.post(`${API}${path}`, body, { withCredentials: true }),
+};
+
+// "Jane Doe <jane@example.com>" -> "Jane Doe"
+function senderName(from?: string | null) {
+  if (!from) return 'Unknown sender';
+  const m = from.match(/^\s*"?([^"<]+?)"?\s*</);
+  return m ? m[1] : from;
+}
+
+function shortDate(iso: string) {
+  const d = new Date(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const diffDays = (now.getTime() - d.getTime()) / 86400000;
+  if (diffDays < 6) return d.toLocaleDateString([], { weekday: 'short' });
+  return d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
+
+function StatusPill({ status }: { status: Email['unsubscribeStatus'] }) {
+  if (!status) return null;
+  return (
+    <span
+      className={clsx(
+        'ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-[10.5px] font-medium',
+        status === 'success' && 'bg-green-100 text-green-800',
+        status === 'pending' && 'bg-amber-100 text-amber-800',
+        status === 'failed' && 'bg-red-100 text-red-800'
+      )}
+    >
+      {status === 'success' ? 'Unsubscribed' : status === 'pending' ? 'Unsubscribing…' : 'Unsubscribe failed'}
+    </span>
+  );
 }
 
 export default function Dashboard() {
-  const [user, setUser] = useState<any>(null);
+  const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
-  const [categories, setCategories] = useState<Category[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<Category | null>(null);
-  const [emails, setEmails] = useState<Email[]>([]);
-  const [selected, setSelected] = useState<Record<string, boolean>>({});
-  const [ingesting, setIngesting] = useState(false);
-  const [ingestError, setIngestError] = useState<string | null>(null);
-  const [recategorizing, setRecategorizing] = useState(false);
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [selectedAccountId, setSelectedAccountId] = useState<string | 'all'>('all');
+  const [accountId, setAccountId] = useState<string>('all');
+  const [categories, setCategories] = useState<Category[]>([UNCATEGORIZED]);
+  const [category, setCategory] = useState<Category>(UNCATEGORIZED);
+  const [emails, setEmails] = useState<Email[]>([]);
+  const [listLoading, setListLoading] = useState(false);
+  const [selected, setSelected] = useState<Record<string, boolean>>({});
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<EmailDetail | null>(null);
+  const [busy, setBusy] = useState<'sync' | 'categorize' | 'unsubscribe' | 'delete' | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null);
+  const [healthy, setHealthy] = useState(true);
+  const [adding, setAdding] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newDescription, setNewDescription] = useState('');
 
-  const API =
-    process.env.NEXT_PUBLIC_API_URL ||
-    process.env.API_URL ||
-    (process.env.NODE_ENV === 'production'
-      ? 'https://gmail-app-w-sq-g.fly.dev'
-      : 'http://localhost:4000');
+  const accountParam: Record<string, string> = accountId === 'all' ? {} : { accountId };
 
+  const loadCategories = useCallback(async () => {
+    const r = await http.get('/categories/with-counts', { params: accountParam });
+    const cats: Category[] = (r.data.categories as Category[])
+      .filter((c) => c.name?.trim())
+      .sort((a, b) => (b.emailCount || 0) - (a.emailCount || 0));
+    const list = [...cats, UNCATEGORIZED];
+    setCategories(list);
+    setCategory((prev) => list.find((c) => c.id === prev.id) || list[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountId]);
+
+  const loadEmails = useCallback(async () => {
+    setListLoading(true);
+    try {
+      const path = category.id === UNCATEGORIZED.id ? '/emails/uncategorized' : `/emails/by-category/${category.id}`;
+      const r = await http.get(path, { params: accountParam });
+      setEmails(r.data.emails);
+      setSelected({});
+    } finally {
+      setListLoading(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [category.id, accountId]);
+
+  // Session and accounts
   useEffect(() => {
-    const checkAuth = async () => {
+    (async () => {
       try {
-        const authResponse = await axios.get(`${API}/auth/me`, { withCredentials: true });
-        
-        if (authResponse.data.user) {
-          setUser(authResponse.data.user);
-          try {
-            const [accountsRes, categoriesRes] = await Promise.all([
-              axios.get(`${API}/auth/accounts`, { withCredentials: true }),
-              axios.get(`${API}/categories/with-counts`, { withCredentials: true })
-            ]);
-          // initial categories load (no account filter yet, will be re-fetched below when account filter changes)
-          axios.get(`${API}/categories/with-counts`, { withCredentials: true }).then(r => {
-            const cats: Category[] = r.data.categories;
-            const filtered = cats
-              .filter(c => c.name && c.name.trim().length > 0)
-              .sort((a, b) => (b.emailCount || 0) - (a.emailCount || 0));
-            // Hide empty categories by default, except keep "Uncategorized" virtual
-            const nonEmpty = filtered.filter(c => (c.emailCount || 0) > 0);
-            const withVirtual = [{ id: 'uncategorized', name: 'Uncategorized', description: 'No category', emailCount: 0 }, ...nonEmpty];
-            setCategories(withVirtual);
-            setSelectedCategory((prev) => prev || withVirtual[0]);
-          });
-        }
+        const me = await http.get('/auth/me');
+        if (!me.data.user) return;
+        setUser(me.data.user);
+        const acc = await http.get('/auth/accounts');
+        setAccounts(acc.data.accounts);
+      } catch {
+        setUser(null);
+      } finally {
         setLoading(false);
-      })
-      .catch(err => {
-        console.error('Auth check failed:', err);
-        setLoading(false);
-      });
+      }
+    })();
   }, []);
 
-  // Refetch categories when account filter changes to keep counts in sync
   useEffect(() => {
-    if (!user) return;
-    const url = new URL(`${API}/categories/with-counts`);
-    if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-    axios.get(url.toString(), { withCredentials: true }).then(r => {
-      const cats: Category[] = r.data.categories;
-      const filtered = cats
-        .filter(c => c.name && c.name.trim().length > 0)
-        .sort((a, b) => (b.emailCount || 0) - (a.emailCount || 0));
-      const nonEmpty = filtered.filter(c => (c.emailCount || 0) > 0);
-      const withVirtual = [{ id: 'uncategorized', name: 'Uncategorized', description: 'No category', emailCount: 0 }, ...nonEmpty];
-      setCategories(withVirtual);
-      // If the previously selected category is now empty or gone, default to the first
-      setSelectedCategory((prev) => {
-        if (!prev) return withVirtual[0];
-        const stillExists = withVirtual.find(c => c.id === prev.id);
-        return stillExists || withVirtual[0];
-      });
-    }).catch(() => {});
-  }, [selectedAccountId, user]);
+    if (user) loadCategories().catch(() => setNotice({ kind: 'error', text: 'Could not load categories.' }));
+  }, [user, loadCategories]);
 
   useEffect(() => {
-    if (!selectedCategory) return;
-    if (selectedCategory.id === 'uncategorized') {
-      const url = new URL(`${API}/emails/uncategorized`);
-      if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-      axios.get(url.toString(), { withCredentials: true }).then(r => setEmails(r.data.emails));
-    } else {
-      const url = new URL(`${API}/emails/by-category/${selectedCategory.id}`);
-      if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-      axios.get(url.toString(), { withCredentials: true }).then(r => setEmails(r.data.emails));
-    }
-  }, [selectedCategory?.id, selectedAccountId]);
+    if (user) loadEmails().catch(() => setNotice({ kind: 'error', text: 'Could not load emails.' }));
+  }, [user, loadEmails]);
 
-  const toggle = (id: string) => setSelected(s => ({ ...s, [id]: !s[id] }));
-  // Smooth scroll to top when category changes
+  // Reading pane
   useEffect(() => {
-    if (selectedCategory) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
-  }, [selectedCategory?.id]);
-
-  // Poll backend health so we can show a clear outage banner and disable actions
-  const [serviceHealthy, setServiceHealthy] = useState<boolean | null>(null);
-  useEffect(() => {
-    let mounted = true;
-    const check = async () => {
-      try {
-        const r = await axios.get(`${API}/health`, { withCredentials: true });
-        if (!mounted) return;
-        setServiceHealthy(r.status === 200 && r.data?.ok === true);
-      } catch (err) {
-        if (!mounted) return;
-        setServiceHealthy(false);
-      }
+    if (!openId) return setDetail(null);
+    let alive = true;
+    http
+      .get(`/emails/${openId}`)
+      .then((r) => alive && setDetail(r.data.email))
+      .catch(() => alive && setDetail(null));
+    return () => {
+      alive = false;
     };
+  }, [openId]);
+
+  // Backend health, so actions are disabled during an outage
+  useEffect(() => {
+    let alive = true;
+    const check = () =>
+      http
+        .get('/health')
+        .then((r) => alive && setHealthy(r.data?.ok === true))
+        .catch(() => alive && setHealthy(false));
     check();
-    const id = setInterval(check, 15000);
-    return () => { mounted = false; clearInterval(id); };
+    const id = setInterval(check, 30000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
   }, []);
 
-  const allIds = emails.map(e => e.id);
-  const selectedIds = allIds.filter(id => selected[id]);
-  const allSelected = allIds.length > 0 && selectedIds.length === allIds.length;
-  const anySelectedHasUnsub = emails.some(e => selected[e.id] && (e.unsubscribeUrls?.length || 0) > 0);
-  const toggleAll = () => {
-    if (allSelected) {
+  const ids = emails.map((e) => e.id);
+  const selectedIds = ids.filter((id) => selected[id]);
+  const allSelected = ids.length > 0 && selectedIds.length === ids.length;
+  const unsubscribable = emails.filter((e) => selected[e.id] && e.unsubscribeUrls?.length > 0).map((e) => e.id);
+  const total = categories.reduce((n, c) => n + (c.emailCount || 0), 0);
+
+  async function run(kind: NonNullable<typeof busy>, fn: () => Promise<string>) {
+    setBusy(kind);
+    setNotice(null);
+    try {
+      setNotice({ kind: 'ok', text: await fn() });
+    } catch (e: any) {
+      const status = e.response?.status;
+      setNotice({
+        kind: 'error',
+        text:
+          status === 429
+            ? 'Gmail or Gemini rate limit reached. Try again in a few minutes.'
+            : status === 403
+              ? 'Gmail access was refused. Reconnect the account.'
+              : e.response?.data?.error || 'Something went wrong. Try again.',
+      });
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const sync = () =>
+    run('sync', async () => {
+      const r = await http.post('/tasks/ingest', { days: 30, max: 50 });
+      await Promise.all([loadCategories(), loadEmails()]);
+      const imported = (r.data.results || []).reduce((n: number, x: any) => n + (x.imported || 0), 0);
+      return `Synced ${imported} email${imported === 1 ? '' : 's'}.`;
+    });
+
+  const categorize = () =>
+    run('categorize', async () => {
+      const r = await http.post('/tasks/recategorize', { limit: 500 });
+      await Promise.all([loadCategories(), loadEmails()]);
+      return `Sorted ${r.data.updated} email${r.data.updated === 1 ? '' : 's'}.`;
+    });
+
+  const unsubscribe = (emailIds: string[]) =>
+    run('unsubscribe', async () => {
+      const r = await http.post('/tasks/unsubscribe', { emailIds });
+      await loadEmails();
+      if (openId && emailIds.includes(openId)) setOpenId(openId); // refresh pane status on next render
+      const ok = (r.data.results || []).filter((x: any) => x.status === 'success').length;
+      return `Unsubscribed from ${ok} of ${emailIds.length}.`;
+    });
+
+  const remove = (emailIds: string[]) =>
+    run('delete', async () => {
+      await http.post('/emails/bulk-delete', { emailIds });
+      setEmails((es) => es.filter((e) => !emailIds.includes(e.id)));
       setSelected({});
-    } else {
-      const next: Record<string, boolean> = {};
-      for (const id of allIds) next[id] = true;
-      setSelected(next);
-    }
-  };
+      if (openId && emailIds.includes(openId)) setOpenId(null);
+      await loadCategories();
+      return `Deleted ${emailIds.length} email${emailIds.length === 1 ? '' : 's'}.`;
+    });
 
-  async function bulkDelete() {
-    await axios.post(`${API}/emails/bulk-delete`, { emailIds: selectedIds }, { withCredentials: true });
-    setEmails(es => es.filter(e => !selectedIds.includes(e.id)));
-    setSelected({});
-  }
-  async function bulkUnsubscribe() {
-    try {
-      const eligibleIds = emails.filter(e => selected[e.id] && (e.unsubscribeUrls?.length || 0) > 0).map(e => e.id);
-      if (eligibleIds.length === 0) {
-        alert('None of the selected emails have unsubscribe links.');
-        return;
-      }
-      await axios.post(`${API}/tasks/unsubscribe`, { emailIds: eligibleIds }, { withCredentials: true });
-      alert('Unsubscribe processing completed! Refresh to see status.');
-      if (selectedCategory) {
-        if (selectedCategory.id === 'uncategorized') {
-          const url = new URL(`${API}/emails/uncategorized`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        } else {
-          const url = new URL(`${API}/emails/by-category/${selectedCategory.id}`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        }
-      }
-      setSelected({});
-    } catch (e: any) {
-      alert('Unsubscribe failed: ' + (e.response?.data?.error || e.message));
-    }
-  }
-  async function addCategory() {
-    const name = prompt('Category name?');
-    if (!name) return;
-    const description = prompt('Description?') || '';
-    const r = await axios.post(`${API}/categories`, { name, description }, { withCredentials: true });
-    setCategories(cs => [...cs, r.data.category]);
-  }
-  async function triggerIngest() {
-    try {
-      setIngesting(true);
-      setIngestError(null);
-      await axios.post(`${API}/tasks/ingest`, { days: 30, max: 50 }, { withCredentials: true });
-      // Refresh categories with counts
-      try {
-        const catUrl = new URL(`${API}/categories/with-counts`);
-        if (selectedAccountId && selectedAccountId !== 'all') catUrl.searchParams.set('accountId', selectedAccountId);
-        const catRes = await axios.get(catUrl.toString(), { withCredentials: true });
-        const cats: Category[] = catRes.data.categories;
-        const filtered = cats
-          .filter(c => c.name && c.name.trim().length > 0)
-          .sort((a, b) => (b.emailCount || 0) - (a.emailCount || 0));
-        const nonEmpty = filtered.filter(c => (c.emailCount || 0) > 0);
-        const withVirtual = [{ id: 'uncategorized', name: 'Uncategorized', description: 'No category', emailCount: 0 }, ...nonEmpty];
-        setCategories(withVirtual);
-      } catch {}
-      if (selectedCategory) {
-        if (selectedCategory.id === 'uncategorized') {
-          const url = new URL(`${API}/emails/uncategorized`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        } else {
-          const url = new URL(`${API}/emails/by-category/${selectedCategory.id}`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        }
-      }
-    } catch (e: any) {
-      console.error('Ingestion failed:', e.response?.data?.error || e.message);
-      if (e.response?.status === 429) {
-        setIngestError('Rate limit exceeded. Please wait a few minutes and try again.');
-      } else if (e.response?.status === 403) {
-        setIngestError('Access denied. You may need to re-authenticate with Gmail.');
-      } else {
-        setIngestError(e.response?.data?.error || 'Failed to ingest emails. Please try again.');
-      }
-    }
-    finally { setIngesting(false); }
+  async function addCategory(e: FormEvent) {
+    e.preventDefault();
+    if (!newName.trim()) return;
+    await run('categorize', async () => {
+      await http.post('/categories', { name: newName.trim(), description: newDescription.trim() });
+      setNewName('');
+      setNewDescription('');
+      setAdding(false);
+      await loadCategories();
+      return `Added “${newName.trim()}”. Run Categorize to sort emails into it.`;
+    });
   }
 
-  async function recategorize() {
-    try {
-      setRecategorizing(true);
-      await axios.post(`${API}/tasks/recategorize`, { limit: 500 }, { withCredentials: true });
-      if (selectedCategory) {
-        if (selectedCategory.id === 'uncategorized') {
-          const url = new URL(`${API}/emails/uncategorized`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        } else {
-          const url = new URL(`${API}/emails/by-category/${selectedCategory.id}`);
-          if (selectedAccountId && selectedAccountId !== 'all') url.searchParams.set('accountId', selectedAccountId);
-          const r = await axios.get(url.toString(), { withCredentials: true });
-          setEmails(r.data.emails);
-        }
-      }
-    } catch (e: any) {
-      console.error('Recategorize failed:', e.response?.data?.error || e.message);
-    }
-    finally { setRecategorizing(false); }
-  }
-
-  if (loading) {
-    return <div className="p-8 text-center">Loading...</div>;
-  }
+  if (loading) return <div className="grid min-h-screen place-items-center text-sm text-zinc-500">Loading…</div>;
 
   if (!user) {
     return (
-      <div className="p-8 text-center space-y-4">
-        <h1 className="text-2xl font-bold">Gmail AI Sorter</h1>
-        <p>You need to sign in to access the dashboard.</p>
-        <a href={`${API}/auth/google`} className="inline-block px-6 py-3 bg-blue-600 text-white rounded-lg hover:bg-blue-700">
-          Sign in with Google
-        </a>
+      <div className="grid min-h-screen place-items-center p-6">
+        <div className="max-w-sm text-center">
+          <h1 className="text-2xl font-semibold">Gmail AI Sorter</h1>
+          <p className="mt-2 text-zinc-600">Sign in to see your sorted inbox.</p>
+          <a href={`${API}/auth/google`} className="mt-5 inline-block rounded-lg bg-zinc-900 px-5 py-2.5 font-medium text-white hover:bg-zinc-700">
+            Sign in with Google
+          </a>
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="grid grid-cols-3 gap-4">
-      {(ingesting || recategorizing) && (
-        <div className="top-progress" style={{ width: '100%' }} />
-      )}
-      {serviceHealthy === false && (
-        <div className="col-span-3 p-3 bg-yellow-50 border border-yellow-200 rounded text-sm text-yellow-800">
-          Service temporarily degraded — database or backend unavailable. Actions (ingest/categorize) are disabled. Please try again in a few minutes.
+    <div className="flex h-screen overflow-hidden">
+      {busy && <div className="top-progress" style={{ width: '100%' }} />}
+
+      {/* Rail: account, actions, categories */}
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-zinc-200 bg-zinc-100/60 p-3 md:flex">
+        <div className="px-2 pb-3">
+          <div className="truncate text-sm font-semibold">{user.name || user.email}</div>
+          <select
+            className="mt-2 w-full rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-xs text-zinc-600"
+            value={accountId}
+            onChange={(e) => setAccountId(e.target.value)}
+            aria-label="Filter by account"
+          >
+            <option value="all">All accounts ({accounts.length})</option>
+            {accounts.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.emailAddress}
+              </option>
+            ))}
+          </select>
         </div>
-      )}
-      <div className="col-span-1 space-y-4">
-        <div className="p-4 bg-white rounded shadow">
-          <h2 className="font-semibold mb-2">Account</h2>
-          <div className="text-sm mb-3">
-            <div className="font-medium">{user.name || user.email}</div>
-            <div className="text-xs text-gray-500">{user.email}</div>
-          </div>
-          {accounts.length > 0 && (
-            <div className="mb-3">
-              <label className="text-xs text-gray-500">Filter by connected inbox</label>
-              <select className="mt-1 w-full border rounded px-2 py-1 text-sm" value={selectedAccountId}
-                onChange={(e) => setSelectedAccountId(e.target.value as any)}>
-                <option value="all">All accounts</option>
-                {accounts.map(a => (
-                  <option key={a.id} value={a.id}>{a.emailAddress}</option>
-                ))}
-              </select>
+        <button
+          onClick={sync}
+          disabled={!!busy || !healthy}
+          className="rounded-lg bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+        >
+          {busy === 'sync' ? 'Syncing…' : 'Sync inbox'}
+        </button>
+        <button
+          onClick={categorize}
+          disabled={!!busy || !healthy}
+          className="mt-2 rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm font-medium hover:bg-zinc-50 disabled:opacity-50"
+        >
+          {busy === 'categorize' ? 'Sorting…' : 'Categorize'}
+        </button>
+
+        <div className="mt-5 px-2 text-[11px] font-medium text-zinc-500">Categories · {total}</div>
+        <nav className="mt-1 flex-1 space-y-0.5 overflow-y-auto">
+          {categories.map((c) => (
+            <button
+              key={c.id}
+              onClick={() => {
+                setCategory(c);
+                setOpenId(null);
+              }}
+              title={c.description}
+              className={clsx(
+                'flex w-full items-center justify-between rounded-md px-2 py-1.5 text-left text-sm',
+                category.id === c.id ? 'bg-zinc-200 font-semibold text-zinc-900' : 'text-zinc-700 hover:bg-zinc-200/60'
+              )}
+            >
+              <span className="truncate">{c.name}</span>
+              {c.emailCount ? <span className="text-xs font-normal text-zinc-500">{c.emailCount}</span> : null}
+            </button>
+          ))}
+        </nav>
+
+        {adding ? (
+          <form onSubmit={addCategory} className="mt-2 space-y-1.5 rounded-lg bg-white p-2 shadow-sm">
+            <input
+              autoFocus
+              value={newName}
+              onChange={(e) => setNewName(e.target.value)}
+              placeholder="Name, e.g. Receipts"
+              className="w-full rounded border border-zinc-200 px-2 py-1 text-sm"
+            />
+            <input
+              value={newDescription}
+              onChange={(e) => setNewDescription(e.target.value)}
+              placeholder="What goes here, e.g. orders and invoices"
+              className="w-full rounded border border-zinc-200 px-2 py-1 text-sm"
+            />
+            <div className="flex gap-1.5">
+              <button type="submit" className="flex-1 rounded bg-zinc-900 py-1 text-xs font-medium text-white">
+                Add
+              </button>
+              <button type="button" onClick={() => setAdding(false)} className="flex-1 rounded border border-zinc-200 py-1 text-xs">
+                Cancel
+              </button>
             </div>
+          </form>
+        ) : (
+          <button onClick={() => setAdding(true)} className="mt-2 rounded-md px-2 py-1.5 text-left text-sm text-zinc-600 hover:bg-zinc-200/60">
+            + New category
+          </button>
+        )}
+        <div className="mt-2 flex justify-between px-2 text-xs text-zinc-500">
+          <a href={`${API}/auth/google`} className="hover:text-zinc-800">
+            Connect account
+          </a>
+          <a href={`${API}/auth/logout`} className="hover:text-zinc-800">
+            Sign out
+          </a>
+        </div>
+      </aside>
+
+      {/* Email list */}
+      <section className="flex w-full flex-col border-r border-zinc-200 bg-white lg:w-[400px] lg:shrink-0">
+        <header className="border-b border-zinc-200 px-4 py-3">
+          <div className="flex items-center justify-between">
+            <h1 className="text-base font-semibold">{category.name}</h1>
+            <span className="text-xs text-zinc-500">{emails.length} emails</span>
+          </div>
+          {category.description && <p className="truncate text-xs text-zinc-500">{category.description}</p>}
+          <div className="mt-2 flex items-center gap-2 text-xs">
+            <label className="flex items-center gap-1.5 rounded-md border border-zinc-200 px-2 py-1 text-zinc-600">
+              <input type="checkbox" checked={allSelected} onChange={() => setSelected(allSelected ? {} : Object.fromEntries(ids.map((id) => [id, true])))} />
+              Select all
+            </label>
+            {selectedIds.length > 0 && (
+              <>
+                {unsubscribable.length > 0 && (
+                  <button
+                    onClick={() => unsubscribe(unsubscribable)}
+                    disabled={!!busy}
+                    className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1 font-medium text-amber-900 disabled:opacity-50"
+                  >
+                    Unsubscribe ({unsubscribable.length})
+                  </button>
+                )}
+                <button
+                  onClick={() => remove(selectedIds)}
+                  disabled={!!busy}
+                  className="rounded-md border border-zinc-200 px-2 py-1 font-medium text-red-700 disabled:opacity-50"
+                >
+                  Delete ({selectedIds.length})
+                </button>
+              </>
+            )}
+          </div>
+        </header>
+
+        {!healthy && <div className="bg-amber-50 px-4 py-2 text-xs text-amber-900">The service is unavailable right now. Sync and actions are paused.</div>}
+        {notice && (
+          <div className={clsx('flex justify-between px-4 py-2 text-xs', notice.kind === 'ok' ? 'bg-green-50 text-green-900' : 'bg-red-50 text-red-800')}>
+            <span>{notice.text}</span>
+            <button onClick={() => setNotice(null)} aria-label="Dismiss">
+              ×
+            </button>
+          </div>
+        )}
+
+        <ul className="flex-1 overflow-y-auto">
+          {emails.map((e) => (
+            <li
+              key={e.id}
+              className={clsx('flex gap-3 border-b border-zinc-100 px-4 py-3', openId === e.id ? 'bg-indigo-50/70' : 'hover:bg-zinc-50')}
+            >
+              <input type="checkbox" className="mt-1" checked={!!selected[e.id]} onChange={() => setSelected((s) => ({ ...s, [e.id]: !s[e.id] }))} aria-label="Select email" />
+              {/* Wide screens open the reading pane; small screens go to the email page */}
+              <button
+                onClick={() => {
+                  if (window.matchMedia?.('(min-width: 1024px)').matches) setOpenId(e.id);
+                  else window.location.assign(`/emails/${e.id}`);
+                }}
+                className="min-w-0 flex-1 text-left"
+              >
+                <EmailRow email={e} />
+              </button>
+            </li>
+          ))}
+          {!listLoading && emails.length === 0 && (
+            <li className="px-6 py-12 text-center text-sm text-zinc-500">
+              Nothing here yet. Use <b>Sync inbox</b> to pull in your latest emails.
+            </li>
           )}
-          <a className="text-blue-600 underline text-sm block mb-2" href={`${API}/auth/google`}>Connect another Gmail account</a>
-          <div className="mt-3">
-            <button onClick={triggerIngest} disabled={ingesting || serviceHealthy === false} className={clsx("px-3 py-1 text-white rounded text-sm w-full", (ingesting || serviceHealthy === false) ? 'bg-green-400 cursor-not-allowed' : 'bg-green-600 hover:bg-green-700')}>{ingesting ? 'Ingesting…' : 'Ingest Emails Now'}</button>
-            {ingestError && (
-              <div className="mt-2 p-2 bg-red-50 border border-red-200 rounded text-sm text-red-600">
-                {ingestError}
+        </ul>
+      </section>
+
+      {/* Reading pane */}
+      <main className="hidden min-w-0 flex-1 flex-col bg-white lg:flex">
+        {detail ? (
+          <div className="flex min-h-0 flex-1 flex-col">
+            <div className="border-b border-zinc-200 px-6 py-4">
+              <h2 className="text-lg font-semibold">{detail.subject || '(no subject)'}</h2>
+              <div className="mt-0.5 text-xs text-zinc-500">
+                {detail.fromAddress} · {new Date(detail.receivedAt).toLocaleString()}
+                {detail.archived && ' · archived in Gmail'}
+                <StatusPill status={detail.unsubscribeStatus} />
               </div>
-            )}
-            <button onClick={recategorize} disabled={recategorizing} className={clsx("mt-2 px-3 py-1 text-white rounded text-sm w-full", recategorizing ? 'bg-indigo-400 cursor-not-allowed' : 'bg-indigo-600 hover:bg-indigo-700')}>{recategorizing ? 'Categorizing…' : 'Categorize'}</button>
-            <p className="text-xs text-gray-500 mt-3">
-              Note: Due to API quotas and model usage, each ingest run fetches up to 50 recent emails from the last 30 days by default.
-            </p>
-          </div>
-        </div>
-        <div className="p-4 bg-white rounded shadow">
-          <div className="flex items-center justify-between mb-2">
-            <h2 className="font-semibold">Categories</h2>
-            <button onClick={addCategory} className="text-sm px-2 py-1 bg-black text-white rounded">Add</button>
-          </div>
-          <ul className="divide-y">
-            {categories.map(c => (
-              <li key={c.id} className={clsx('py-2 cursor-pointer', selectedCategory?.id === c.id && 'font-semibold')}
-                  onClick={() => setSelectedCategory(c)}>
-                <div>{c.name}</div>
-                <div className="text-xs text-gray-500">{c.description}</div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      </div>
-      <div className="col-span-2">
-        <div className="p-4 bg-white rounded shadow">
-          <div className="flex items-center justify-between mb-3">
-            <h2 className="font-semibold">{selectedCategory ? selectedCategory.name : 'Select a category'}</h2>
-            <div className="flex items-center gap-3">
-              {allIds.length > 0 && (
-                <label className="text-sm text-gray-700 flex items-center gap-2">
-                  <input type="checkbox" checked={allSelected} onChange={toggleAll} />
-                  Select all
-                </label>
-              )}
-              {selectedIds.length > 0 && (
-                <div className="space-x-2">
-                  {anySelectedHasUnsub && (
-                    <button onClick={bulkUnsubscribe} className="px-2 py-1 bg-yellow-600 text-white rounded text-sm">Unsubscribe</button>
-                  )}
-                  <button onClick={bulkDelete} className="px-2 py-1 bg-red-600 text-white rounded text-sm">Delete</button>
-                </div>
-              )}
+              <div className="mt-3 rounded-lg bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
+                <div className="mb-0.5 text-[11px] font-semibold text-indigo-600">AI summary</div>
+                {detail.aiSummary || 'No summary for this email.'}
+              </div>
+              <div className="mt-3 flex gap-2 text-sm">
+                {detail.unsubscribeUrls?.length > 0 && detail.unsubscribeStatus !== 'success' && (
+                  <button onClick={() => unsubscribe([detail.id])} disabled={!!busy} className="rounded-lg border border-zinc-300 px-3 py-1.5 font-medium hover:bg-zinc-50 disabled:opacity-50">
+                    Unsubscribe
+                  </button>
+                )}
+                <button onClick={() => remove([detail.id])} disabled={!!busy} className="rounded-lg border border-zinc-300 px-3 py-1.5 font-medium text-red-700 hover:bg-zinc-50 disabled:opacity-50">
+                  Delete
+                </button>
+                <Link href={`/emails/${detail.id}`} className="rounded-lg px-3 py-1.5 text-zinc-600 hover:bg-zinc-50">
+                  Open full page
+                </Link>
+              </div>
             </div>
-          </div>
-          <ul className="divide-y">
-            {emails.map(e => (
-              <li key={e.id} className="py-3 flex gap-3">
-                <input type="checkbox" checked={!!selected[e.id]} onChange={() => toggle(e.id)} />
-                <div>
-                  <div className="font-medium break-words">
-                    <Link href={`/emails/${e.id}`} className="text-blue-700 hover:underline">
-                      {e.subject || '(no subject)'}
-                    </Link>{' '}
-                    <span className="text-xs text-gray-500">{new Date(e.receivedAt).toLocaleString()}</span>
-                    {e.unsubscribeStatus && (
-                      <span className={clsx(
-                        'ml-2 inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium',
-                        e.unsubscribeStatus === 'success' && 'bg-green-100 text-green-800',
-                        e.unsubscribeStatus === 'pending' && 'bg-yellow-100 text-yellow-800',
-                        e.unsubscribeStatus === 'failed' && 'bg-red-100 text-red-800'
-                      )}>
-                        {e.unsubscribeStatus === 'success' && 'Unsubscribed'}
-                        {e.unsubscribeStatus === 'pending' && 'Unsubscribing…'}
-                        {e.unsubscribeStatus === 'failed' && 'Unsubscribe failed'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-sm text-gray-700 break-words clamp-2">{e.aiSummary || 'No summary'}</div>
-                  {e.unsubscribeUrls?.length > 0 && (
-                    <div className="text-xs text-gray-500 break-all clamp-2" title={e.unsubscribeUrls.join(', ')}>
-                      Unsub links: {e.unsubscribeUrls.join(', ')}
-                    </div>
-                  )}
-                </div>
-              </li>
-            ))}
-            {selectedCategory && emails.length === 0 && (
-              <li className="py-8 text-center text-gray-500">No emails yet. Try triggering ingestion from the API.</li>
+            {detail.htmlBody ? (
+              // Sender's HTML: sandboxed, no scripts, no access to this page or session
+              <iframe title="Email content" sandbox="" srcDoc={detail.htmlBody} referrerPolicy="no-referrer" className="min-h-0 w-full flex-1 bg-white" />
+            ) : (
+              <pre className="min-h-0 flex-1 overflow-auto whitespace-pre-wrap px-6 py-4 font-sans text-sm text-zinc-700">{detail.rawBody}</pre>
             )}
-          </ul>
-        </div>
-      </div>
+          </div>
+        ) : (
+          <div className="grid flex-1 place-items-center text-sm text-zinc-400">Select an email to read its summary.</div>
+        )}
+      </main>
     </div>
+  );
+}
+
+function EmailRow({ email }: { email: Email }) {
+  return (
+    <>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="truncate text-sm font-semibold">
+          {senderName(email.fromAddress)}
+          <StatusPill status={email.unsubscribeStatus} />
+        </span>
+        <span className="shrink-0 text-xs text-zinc-400">{shortDate(email.receivedAt)}</span>
+      </div>
+      <div className="truncate text-sm text-zinc-800">{email.subject || '(no subject)'}</div>
+      <div className="clamp-2 text-xs text-zinc-500">{email.aiSummary || 'No summary'}</div>
+    </>
   );
 }

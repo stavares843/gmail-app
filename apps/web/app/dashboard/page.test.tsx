@@ -9,7 +9,7 @@ describe('Dashboard', () => {
     render(<Dashboard />);
     await waitFor(() => {
       expect(screen.getByText('Gmail AI Sorter')).toBeInTheDocument();
-      expect(screen.getByText('You need to sign in to access the dashboard.')).toBeInTheDocument();
+      expect(screen.getByText('Sign in to see your sorted inbox.')).toBeInTheDocument();
       expect(screen.getByRole('link', { name: /Sign in with Google/i })).toBeInTheDocument();
     });
   });
