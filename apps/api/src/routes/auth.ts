@@ -4,7 +4,9 @@ import { prisma } from '@pkg/db';
 
 const router = Router();
 
-router.get('/google', passport.authenticate('google'));
+// accessType offline + prompt consent make Google return a refresh token, so
+// Gmail access keeps working after the first hour
+router.get('/google', passport.authenticate('google', { accessType: 'offline', prompt: 'consent' } as any));
 
 router.get('/google/callback', passport.authenticate('google', {
   failureRedirect: '/auth/google',
@@ -46,7 +48,8 @@ router.get('/accounts', async (req: any, res) => {
 router.get('/logout', (req, res, next) => {
   req.logout(function(err){
     if (err) return next(err);
-    res.redirect('/');
+    // Back to the web app; the API has no page at /
+    res.redirect(process.env.WEB_URL || 'http://localhost:3000');
   });
 });
 

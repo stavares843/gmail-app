@@ -160,7 +160,8 @@ passport.use(new GoogleStrategy({
       update: {
         userId: user!.id,
         accessToken: encryptToken(accessToken),
-        refreshToken: encryptToken(refreshToken || ''),
+        // Google only sends a refresh token on some sign-ins; keep the stored one otherwise
+        ...(refreshToken ? { refreshToken: encryptToken(refreshToken) } : {}),
         scope: (params as any)?.scope || '',
         tokenExpiresAt,
         emailAddress: newAccountEmail
